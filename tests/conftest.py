@@ -14,6 +14,7 @@ def isolated_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "XAI_API_KEY", "")
     monkeypatch.setattr(settings, "BREVO_API_KEY", "")
     monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "")
     monkeypatch.setattr(settings, "SENDING_MODE", "simulation")
