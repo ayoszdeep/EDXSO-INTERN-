@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 from config.settings import load_campaign_config, settings
 from src.database.db import get_all_influencers, upsert_classification
 from src.processing.content_analysis import (
-    classify_niche, detect_content_style, detect_language,
+    build_custom_niches, classify_niche, detect_content_style, detect_language,
     evaluate_content_relevance, extract_content_themes,
 )
 from src.processing.metrics import days_since
@@ -31,11 +31,15 @@ def classify_influencer(inf: Dict[str, Any], config: Dict[str, Any]) -> Dict[str
     description = inf.get("channel_description") or ""
     tags = json.loads(inf.get("channel_tags") or "[]")
 
-    niche_info = classify_niche(titles, description, tags)
-    themes = extract_content_themes(titles, description)
+    custom_niches = build_custom_niches(config)
+    fallback_theme = (config.get("target_sub_niches") or [config.get("target_niche") or "general"])[0].lower()
+    niche_info = classify_niche(titles, description, tags, custom_niches=custom_niches)
+    themes = extract_content_themes(titles, description, custom_niches=custom_niches, fallback_theme=fallback_theme)
     style = detect_content_style(titles)
     language = detect_language(titles)
-    content_match, matched = evaluate_content_relevance(titles, config["target_sub_niches"])
+    content_match, matched = evaluate_content_relevance(
+        titles, config["target_sub_niches"], custom_niches=custom_niches
+    )
     followers: Optional[int] = inf.get("follower_count")
     engagement: Optional[float] = inf.get("engagement_rate")
     idle_days = days_since(inf.get("last_upload_date"))
@@ -60,7 +64,7 @@ def classify_influencer(inf: Dict[str, Any], config: Dict[str, Any]) -> Dict[str
                      f"({', '.join(config['target_sub_niches'])})")
 
     if content_match == "Low":
-        fails.append("Recent videos are not about software development or AI")
+        fails.append(f"Recent videos do not match target topics ({', '.join(config['target_sub_niches'])})")
     elif content_match == "Unknown":
         reviews.append("No recent videos available to verify content relevance")
 

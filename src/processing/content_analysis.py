@@ -5,7 +5,7 @@ channel description, channel tags and recent video titles.
 """
 import re
 from collections import Counter
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 # Sub-niche -> (top-level niche, keywords). Keywords are matched on word boundaries.
 SUB_NICHES: Dict[str, Tuple[str, List[str]]] = {
@@ -82,22 +82,74 @@ def count_keyword_hits(text: str, keywords: List[str]) -> Counter:
     return hits
 
 
-def classify_niche(titles: List[str], description: str = "", tags: List[str] = ()) -> Dict[str, Any]:
+_STOPWORDS = {
+    "a", "an", "and", "best", "channel", "channels", "for", "how", "in", "of",
+    "on", "or", "review", "reviews", "the", "tips", "to", "top", "tutorial",
+    "tutorials", "video", "videos", "with",
+}
+
+
+def build_custom_niches(config: Dict[str, Any]) -> Dict[str, Tuple[str, List[str]]]:
+    """Build keyword definitions for any campaign sub-niches not already in SUB_NICHES."""
+    custom: Dict[str, Tuple[str, List[str]]] = {}
+    target_niche = config.get("target_niche") or "General"
+    explicit_kw = [k.strip().lower() for k in config.get("target_keywords", []) if k and k.strip()]
+    query_terms: List[str] = []
+    for q in config.get("search_queries", []):
+        q_clean = q.strip().lower()
+        if q_clean:
+            query_terms.append(q_clean)
+            for token in re.findall(r"[a-z0-9][a-z0-9+#.-]*", q_clean):
+                if len(token) > 2 and token not in _STOPWORDS:
+                    query_terms.append(token)
+
+    for sub in config.get("target_sub_niches", []):
+        if sub in SUB_NICHES:
+            continue
+        sub_tokens = [t for t in re.findall(r"[a-z0-9]+", sub.lower()) if len(t) > 2 and t not in _STOPWORDS]
+        niche_tokens = [t for t in re.findall(r"[a-z0-9]+", target_niche.lower()) if len(t) > 2 and t not in _STOPWORDS]
+        seen: Dict[str, None] = {}
+        for kw in [sub.lower(), target_niche.lower(), *explicit_kw, *sub_tokens, *niche_tokens, *query_terms]:
+            if kw and kw not in seen:
+                seen[kw] = None
+        if seen:
+            custom[sub] = (target_niche, list(seen.keys()))
+    return custom
+
+
+def classify_niche(
+    titles: List[str],
+    description: str = "",
+    tags: List[str] = (),
+    custom_niches: Optional[Dict[str, Tuple[str, List[str]]]] = None,
+) -> Dict[str, Any]:
     """Score each sub-niche; video titles weigh 3x, tags 2x, channel description 1x."""
     title_text = " \n ".join(titles)
     tag_text = " \n ".join(tags or [])
+    catalog = {**SUB_NICHES, **(custom_niches or {})}
     scores: Dict[str, int] = {}
-    for sub, (_, keywords) in SUB_NICHES.items():
+    for sub, (_, keywords) in catalog.items():
         scores[sub] = (3 * sum(count_keyword_hits(title_text, keywords).values())
                        + 2 * sum(count_keyword_hits(tag_text, keywords).values())
                        + sum(count_keyword_hits(description, keywords).values()))
     best_sub, best_score = max(scores.items(), key=lambda kv: kv[1])
     if best_score == 0:
         return {"niche": "Unclassified", "sub_niche": "Unclassified", "niche_scores": scores}
-    return {"niche": SUB_NICHES[best_sub][0], "sub_niche": best_sub, "niche_scores": scores}
+    # Prefer a matching custom campaign sub-niche when tied or directly targeted
+    if custom_niches:
+        custom_best = max(custom_niches.keys(), key=lambda s: scores.get(s, 0))
+        if scores.get(custom_best, 0) > 0 and scores[custom_best] >= best_score:
+            best_sub = custom_best
+    return {"niche": catalog[best_sub][0], "sub_niche": best_sub, "niche_scores": scores}
 
 
-def extract_content_themes(titles: List[str], description: str = "", max_themes: int = 3) -> List[str]:
+def extract_content_themes(
+    titles: List[str],
+    description: str = "",
+    max_themes: int = 3,
+    custom_niches: Optional[Dict[str, Tuple[str, List[str]]]] = None,
+    fallback_theme: str = "general technology",
+) -> List[str]:
     """Top recurring themes, ranked by hits in titles (weighted) and description."""
     text_titles = " \n ".join(titles)
     ranked = []
@@ -106,8 +158,20 @@ def extract_content_themes(titles: List[str], description: str = "", max_themes:
             + sum(count_keyword_hits(description, keywords).values())
         if score:
             ranked.append((score, theme))
+    for sub, (_, keywords) in (custom_niches or {}).items():
+        hits = count_keyword_hits(text_titles, keywords) + count_keyword_hits(description, keywords)
+        for kw, n in hits.most_common(max_themes):
+            ranked.append((n * 3, kw))
+        if hits and not ranked:
+            ranked.append((1, sub.lower()))
     ranked.sort(key=lambda x: -x[0])
-    return [t for _, t in ranked[:max_themes]] or ["general technology"]
+    deduped: List[str] = []
+    for _, theme in ranked:
+        if theme not in deduped:
+            deduped.append(theme)
+        if len(deduped) >= max_themes:
+            break
+    return deduped or [fallback_theme]
 
 
 def detect_content_style(titles: List[str]) -> str:
@@ -131,13 +195,18 @@ def detect_language(titles: List[str]) -> str:
     return "English/Latin" if latin / len(letters) >= 0.6 else "Non-Latin script"
 
 
-def evaluate_content_relevance(titles: List[str], target_sub_niches: List[str]) -> Tuple[str, List[str]]:
+def evaluate_content_relevance(
+    titles: List[str],
+    target_sub_niches: List[str],
+    custom_niches: Optional[Dict[str, Tuple[str, List[str]]]] = None,
+) -> Tuple[str, List[str]]:
     """How many recent videos match a target sub-niche keyword.
     High = at least 2/3 of videos, Moderate = at least one, Low = none, Unknown = no titles.
     """
     if not titles:
         return "Unknown", []
-    keywords = [kw for sub in target_sub_niches for kw in SUB_NICHES.get(sub, ("", []))[1]]
+    catalog = {**SUB_NICHES, **(custom_niches or {})}
+    keywords = [kw for sub in target_sub_niches for kw in catalog.get(sub, ("", []))[1]]
     matched_videos = 0
     matched: Counter = Counter()
     for title in titles:

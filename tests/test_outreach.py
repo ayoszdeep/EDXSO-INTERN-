@@ -77,3 +77,31 @@ def test_mark_dm_sent(fake_client, config):
     assert mark_dm_sent(["UC_PY"], config["campaign_id"]) == 1
     row = fetch_all("SELECT status FROM outreach WHERE channel = 'instagram_dm'")[0]
     assert row["status"] == "Sent (Manual)"
+
+
+def test_real_mode_brevo_requires_sender_and_sends(monkeypatch):
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "xkeysib-test")
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "")
+    missing_sender = send_email("dev@example.org", "Hello", "Body", "real")
+    assert missing_sender["status"] == "Failed" and "BREVO_SENDER_EMAIL" in missing_sender["notes"]
+
+    captured = {}
+
+    class FakeResp:
+        ok = True
+        status_code = 201
+        text = '{"messageId":"<123@brevo>"}'
+
+    def fake_post(url, headers=None, json=None, timeout=20):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return FakeResp()
+
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "sender@example.org")
+    monkeypatch.setattr(settings, "TEST_RECIPIENT_OVERRIDE", "me@example.org")
+    monkeypatch.setattr("src.outreach.email_sender.requests.post", fake_post)
+    sent = send_email("dev@example.org", "Hello", "Body", "real", "DevFlow Team")
+    assert sent["status"] == "Sent"
+    assert captured["json"]["to"] == [{"email": "me@example.org"}]
+    assert captured["json"]["sender"]["email"] == "sender@example.org"

@@ -129,9 +129,15 @@ def clean_title(title: str, max_words: int = 9) -> Optional[str]:
     return t
 
 
-def best_title(videos: List[Dict[str, Any]], target_sub_niches: List[str]) -> Optional[str]:
+def best_title(
+    videos: List[Dict[str, Any]],
+    target_sub_niches: List[str],
+    extra_keywords: Optional[List[str]] = None,
+) -> Optional[str]:
     """Most campaign-relevant recent title that can be quoted cleanly."""
     keywords = [kw for sub in target_sub_niches for kw in SUB_NICHES.get(sub, ("", []))[1]]
+    if not keywords:
+        keywords = [*(extra_keywords or []), *(s.lower() for s in target_sub_niches)]
     ranked = sorted(videos, key=lambda v: -sum(count_keyword_hits(v.get("title") or "", keywords).values()))
     for v in ranked:
         cleaned = clean_title(v.get("title") or "")
@@ -157,14 +163,18 @@ def format_subs(n: int) -> str:
 
 
 def compose_messages(profile: Dict[str, Any], brand: Dict[str, Any],
-                     target_sub_niches: List[str]) -> Dict[str, Any]:
+                     target_sub_niches: List[str],
+                     extra_keywords: Optional[List[str]] = None) -> Dict[str, Any]:
     seed = profile["influencer_id"]
     g = greeting_name(profile["name"])
+    is_tech_campaign = any(sub in SUB_NICHES for sub in target_sub_niches)
+    default_theme = "developer tools" if is_tech_campaign else (target_sub_niches[0].lower() if target_sub_niches else "your niche")
+    default_aud = "developers" if is_tech_campaign else f"{default_theme} fans"
     themes: List[str] = [t for t in profile.get("content_themes", [])
-                         if t and t != "general technology"] or ["developer tools"]
+                         if t and t != "general technology"] or [default_theme]
     theme = themes[0]
     style = profile.get("content_style") or "general"
-    title = best_title(profile.get("recent_content", []), target_sub_niches)
+    title = best_title(profile.get("recent_content", []), target_sub_niches, extra_keywords=extra_keywords)
     followers = profile.get("follower_count") or 0
     engagement = profile.get("engagement_rate")
     angle_key = choose_angle(followers, engagement, style)
@@ -173,7 +183,7 @@ def compose_messages(profile: Dict[str, Any], brand: Dict[str, Any],
         "g": g, "t": title, "theme": theme, "brand": brand["name"],
         "product": brand.get("product_short", brand["product"]),
         "subs": format_subs(followers), "eng": engagement,
-        "aud": AUDIENCE.get(profile.get("sub_niche"), "developers"),
+        "aud": AUDIENCE.get(profile.get("sub_niche"), default_aud),
         "themes": " and ".join(themes[:2]), "angle": angle_short,
     }
     fmt["style"] = _pick(STYLE_PHRASES.get(style, STYLE_PHRASES["general"]), seed, "style").format(**fmt)

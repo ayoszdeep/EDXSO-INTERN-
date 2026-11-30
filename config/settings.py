@@ -28,7 +28,12 @@ class Settings:
     BASE_DIR: Path = BASE_DIR
     OPENAI_API_KEY: str = _env("OPENAI_API_KEY")
     OPENAI_MODEL: str = _env("OPENAI_MODEL", "gpt-4o-mini")
+    GEMINI_API_KEY: str = _env("GEMINI_API_KEY")
+    GEMINI_MODEL: str = _env("GEMINI_MODEL", "gemini-flash-lite-latest")
     SENDING_MODE: str = _env("SENDING_MODE", "simulation")  # 'simulation' or 'real'
+    BREVO_API_KEY: str = _env("BREVO_API_KEY")
+    BREVO_SENDER_EMAIL: str = _env("BREVO_SENDER_EMAIL")
+    BREVO_SENDER_NAME: str = _env("BREVO_SENDER_NAME")
     SMTP_HOST: str = _env("SMTP_HOST", "smtp.gmail.com")
     SMTP_PORT: int = int(_env("SMTP_PORT", "587") or 587)
     SMTP_USER: str = _env("SMTP_USER")

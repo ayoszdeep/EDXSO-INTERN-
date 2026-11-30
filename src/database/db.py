@@ -200,5 +200,13 @@ def get_all_messages() -> List[Dict[str, Any]]:
     return fetch_all("SELECT * FROM messages ORDER BY generated_at DESC")
 
 
+def clear_all_data() -> None:
+    """Remove all campaign rows while keeping the schema intact (for fresh live runs)."""
+    init_db()
+    with get_connection() as conn:
+        for table in ("outreach", "messages", "enrichments", "classifications", "influencers"):
+            conn.execute(f"DELETE FROM {table}")
+
+
 def get_all_outreach_records() -> List[Dict[str, Any]]:
     return fetch_all("SELECT * FROM outreach ORDER BY outreach_id")

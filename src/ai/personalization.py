@@ -10,7 +10,9 @@ import csv
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+import requests
 
 from config.settings import load_campaign_config, settings
 from src.ai.composer import choose_angle, compose_messages, greeting_name, ANGLES
@@ -43,8 +45,55 @@ def build_profile(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _build_llm_payload(profile: Dict[str, Any]) -> Dict[str, Any]:
+    angle_key = choose_angle(profile["follower_count"], profile["engagement_rate"], profile["content_style"] or "")
+    payload = {**profile, "suggested_collaboration": ANGLES[angle_key][0]}
+    payload.pop("influencer_id", None)
+    return payload
+
+
+def _parse_json_object(raw: str) -> Optional[Dict[str, Any]]:
+    data = json.loads(raw)
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        data = data[0]
+    return data if isinstance(data, dict) else None
+
+
+def _run_llm_with_retry(
+    call_fn: Callable[[List[Dict[str, str]]], Optional[str]],
+    profile: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Run an LLM JSON call with one corrective retry if word limits are missed."""
+    payload = _build_llm_payload(profile)
+    history: List[Dict[str, str]] = [
+        {"role": "user", "content": "Creator profile:\n" + json.dumps(payload, ensure_ascii=False)}
+    ]
+    for _ in range(2):
+        raw = call_fn(history)
+        if not raw:
+            return None
+        try:
+            result = _parse_json_object(raw)
+        except (json.JSONDecodeError, TypeError) as e:
+            LOGGER.warning("LLM returned invalid JSON for %s: %s", profile["name"], e)
+            return None
+        if not result or not all(isinstance(result.get(k), str) and result[k].strip() for k in REQUIRED_KEYS):
+            LOGGER.warning("LLM response missing keys for %s", profile["name"])
+            return None
+        check = validate_messages(result["email_body"], result["instagram_dm"], profile["greeting_name"])
+        if check["valid"]:
+            return result
+        history += [
+            {"role": "assistant", "content": json.dumps(result)},
+            {"role": "user", "content": "Fix these problems and return the full JSON object again: "
+                                        + "; ".join(check["errors"])},
+        ]
+    LOGGER.info("LLM output for %s failed validation twice; using composer", profile["name"])
+    return None
+
+
 def generate_with_openai(system_prompt: str, profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Call the LLM; one corrective retry if word limits are missed."""
+    """Call OpenAI chat completions; one corrective retry if word limits are missed."""
     try:
         from openai import OpenAI
         client = OpenAI(api_key=settings.OPENAI_API_KEY, timeout=30)
@@ -52,32 +101,51 @@ def generate_with_openai(system_prompt: str, profile: Dict[str, Any]) -> Optiona
         LOGGER.warning("OpenAI client unavailable: %s", e)
         return None
 
-    angle_key = choose_angle(profile["follower_count"], profile["engagement_rate"], profile["content_style"] or "")
-    payload = {**profile, "suggested_collaboration": ANGLES[angle_key][0]}
-    payload.pop("influencer_id", None)
-    messages = [{"role": "system", "content": system_prompt},
-                {"role": "user", "content": "Creator profile:\n" + json.dumps(payload, ensure_ascii=False)}]
-
-    for attempt in range(2):
+    def _call(history: List[Dict[str, str]]) -> Optional[str]:
         try:
             response = client.chat.completions.create(
-                model=settings.OPENAI_MODEL, response_format={"type": "json_object"},
-                messages=messages, temperature=0.8, max_tokens=600)
-            result = json.loads(response.choices[0].message.content)
+                model=settings.OPENAI_MODEL,
+                response_format={"type": "json_object"},
+                messages=[{"role": "system", "content": system_prompt}, *history],
+                temperature=0.8,
+                max_tokens=600,
+            )
+            return response.choices[0].message.content
         except Exception as e:
             LOGGER.warning("OpenAI call failed for %s: %s", profile["name"], e)
             return None
-        if not all(isinstance(result.get(k), str) and result[k].strip() for k in REQUIRED_KEYS):
-            LOGGER.warning("LLM response missing keys for %s", profile["name"])
+
+    return _run_llm_with_retry(_call, profile)
+
+
+def generate_with_gemini(system_prompt: str, profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Call Google Gemini generateContent API; one corrective retry if word limits are missed."""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_MODEL}:generateContent"
+
+    def _call(history: List[Dict[str, str]]) -> Optional[str]:
+        contents = [
+            {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+            for m in history
+        ]
+        body = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": contents,
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.8,
+                "maxOutputTokens": 1024,
+            },
+        }
+        try:
+            resp = requests.post(url, params={"key": settings.GEMINI_API_KEY}, json=body, timeout=30)
+            resp.raise_for_status()
+            parts = resp.json()["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts)
+        except Exception as e:
+            LOGGER.warning("Gemini call failed for %s: %s", profile["name"], e)
             return None
-        check = validate_messages(result["email_body"], result["instagram_dm"], profile["greeting_name"])
-        if check["valid"]:
-            return result
-        messages += [{"role": "assistant", "content": json.dumps(result)},
-                     {"role": "user", "content": "Fix these problems and return the full JSON again: "
-                                                 + "; ".join(check["errors"])}]
-    LOGGER.info("LLM output for %s failed validation twice; using composer", profile["name"])
-    return None
+
+    return _run_llm_with_retry(_call, profile)
 
 
 def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -97,10 +165,11 @@ def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str,
         "SELECT influencer_id FROM outreach WHERE campaign_id = ? AND channel = 'email' "
         "AND status IN ('Simulated', 'Sent')", (config["campaign_id"],))}
 
-    use_llm = bool(settings.OPENAI_API_KEY)
-    system_prompt = load_prompt_template(config["brand"]) if use_llm else ""
+    provider = "gemini" if settings.GEMINI_API_KEY else ("openai" if settings.OPENAI_API_KEY else None)
+    model_name = settings.GEMINI_MODEL if provider == "gemini" else settings.OPENAI_MODEL
+    system_prompt = load_prompt_template(config["brand"]) if provider else ""
     LOGGER.info("Generating messages for %d qualified creators (%s)", len(rows),
-                f"LLM: {settings.OPENAI_MODEL}" if use_llm else "rule-based composer; no OPENAI_API_KEY set")
+                f"LLM ({provider}): {model_name}" if provider else "rule-based composer; no LLM key set")
 
     generated = []
     for row in rows:
@@ -108,12 +177,19 @@ def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str,
             continue
         profile = build_profile(row)
         result, method = None, "rule-based composer"
-        if use_llm:
+        if provider == "gemini":
+            result = generate_with_gemini(system_prompt, profile)
+            method = f"llm:{model_name}" if result else "rule-based composer (LLM fallback)"
+        elif provider == "openai":
             result = generate_with_openai(system_prompt, profile)
-            method = f"llm:{settings.OPENAI_MODEL}" if result else "rule-based composer (LLM fallback)"
+            method = f"llm:{model_name}" if result else "rule-based composer (LLM fallback)"
         if not result:
-            result = compose_messages({**profile, "sub_niche": row.get("sub_niche")},
-                                      config["brand"], config["target_sub_niches"])
+            result = compose_messages(
+                {**profile, "sub_niche": row.get("sub_niche")},
+                config["brand"],
+                config["target_sub_niches"],
+                extra_keywords=config.get("target_keywords"),
+            )
 
         check = validate_messages(result["email_body"], result["instagram_dm"], profile["greeting_name"])
         record = {

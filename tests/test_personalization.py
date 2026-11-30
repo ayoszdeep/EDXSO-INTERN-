@@ -1,6 +1,9 @@
 from src.ai.composer import best_title, choose_angle, clean_title, compose_messages, greeting_name
 from src.ai.message_validator import count_words, validate_messages
-from src.ai.personalization import load_prompt_template
+import json
+
+from config.settings import settings
+from src.ai.personalization import generate_with_gemini, load_prompt_template
 
 BRAND = {"name": "DevFlow AI", "product": "an AI coding assistant that writes tests",
          "product_short": "an AI coding assistant"}
@@ -73,3 +76,26 @@ def test_channel_name_taglines_removed():
     assert greeting_name("Smitha Kolan - Machine Learning Engineer") == "Smitha"
     assert greeting_name("@Chander Mani Pandey") == "Chander"
     assert greeting_name("DevForge | AI Tutorials") == "DevForge"
+
+
+def test_generate_with_gemini_parses_and_validates(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-gem-key")
+    valid_payload = {
+        "email_subject": "Jane + DevFlow AI collaboration",
+        "email_body": "Hi Jane, " + " ".join(["great"] * 68) + "?",
+        "instagram_dm": "Hey Jane, loved your LangChain video! " + " ".join(["cool"] * 12) + "?",
+        "personalization_signals": "Build a RAG Chatbot with LangChain",
+        "collaboration_type": "Sponsored tutorial integration",
+    }
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": json.dumps(valid_payload)}]}}]}
+
+    monkeypatch.setattr("src.ai.personalization.requests.post", lambda *a, **kw: FakeResp())
+    prof = {**PROFILES[0], "greeting_name": "Jane", "recent_content": [{"title": "Build a RAG Chatbot with LangChain"}]}
+    out = generate_with_gemini("System prompt", prof)
+    assert out is not None and out["email_subject"] == valid_payload["email_subject"]

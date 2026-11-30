@@ -62,3 +62,57 @@ def test_score_rewards_measured_data_only(config):
     missing, parts = calculate_brand_fit_score("AI & Machine Learning", "Technology", "High", 30000, None, None, config)
     assert full == 100
     assert parts["engagement"] == 0 and parts["activity"] == 0 and missing == 65
+
+
+def test_custom_niche_football_qualifies_and_scores(config):
+    from datetime import date, timedelta
+    from src.ai.composer import compose_messages
+    from src.processing.filtering import classify_influencer
+
+    recent_day = (date.today() - timedelta(days=5)).strftime("%Y-%m-%d")
+    football_cfg = {
+        **config,
+        "campaign_id": "LIVE_FOOTBALL",
+        "target_niche": "Football",
+        "target_sub_niches": ["Football"],
+        "target_keywords": ["soccer"],
+        "search_queries": ["football", "football training"],
+        "brand": {"name": "GoalPulse", "product": "a football match analytics app", "product_short": "a football app"},
+    }
+    inf = {
+        "influencer_id": "UC_FOOTBALL",
+        "name": "Tactics Hub",
+        "follower_count": 25000,
+        "engagement_rate": 4.5,
+        "last_upload_date": recent_day,
+        "collection_status": "Collected",
+        "channel_description": "Weekly football tactics and soccer drills.",
+        "channel_tags": '["football", "tactics"]',
+        "recent_content": (
+            '[{"title": "Football Pressing Drills Explained"},'
+            ' {"title": "Premier League Football Tactics"},'
+            ' {"title": "How to Improve Football Passing"}]'
+        ),
+    }
+    res = classify_influencer(inf, football_cfg)
+    assert res["qualification_status"] == "Qualified", res["qualification_reason"]
+    assert res["niche"] == "Football" and res["sub_niche"] == "Football"
+    assert res["content_match"] == "High" and res["brand_fit_score"] >= 85
+
+    msg = compose_messages(
+        {
+            "influencer_id": "UC_FOOTBALL",
+            "name": "Tactics Hub",
+            "follower_count": 25000,
+            "engagement_rate": 4.5,
+            "sub_niche": "Football",
+            "content_themes": [t for t in res["content_themes"].split("; ") if t],
+            "content_style": res["content_style"],
+            "recent_content": [{"title": "Football Pressing Drills Explained"}],
+        },
+        football_cfg["brand"],
+        football_cfg["target_sub_niches"],
+        extra_keywords=football_cfg["target_keywords"],
+    )
+    assert "football" in msg["email_body"].lower()
+    assert "developer" not in msg["email_body"].lower()

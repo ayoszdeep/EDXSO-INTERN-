@@ -13,6 +13,10 @@ def isolated_storage(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DATABASE_PATH", tmp_path / "test.db")
     monkeypatch.setattr(settings, "DATA_ROOT", tmp_path / "data")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "")
+    monkeypatch.setattr(settings, "BREVO_SENDER_EMAIL", "")
+    monkeypatch.setattr(settings, "SENDING_MODE", "simulation")
     # No DNS lookups in tests: domains resolve unless they end in .invalid
     monkeypatch.setattr("src.enrichment.email_finder.check_domain_resolution",
                         lambda domain: not domain.endswith(".invalid"))
