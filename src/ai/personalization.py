@@ -1,10 +1,10 @@
 # src/ai/personalization.py
 """Stage 5: personalized outreach generation for shortlisted creators.
 
-With OPENAI_API_KEY set, an LLM writes each email + DM from the creator's real
-profile (prompts/outreach_prompt.txt). Output that breaks the word limits gets
-one corrective retry; if it still fails (or no key is set) the rule-based
-composer in src/ai/composer.py is used. The method used is recorded per message.
+With XAI_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY set, an LLM writes each email + DM
+from the creator's real profile (prompts/outreach_prompt.txt). Output that breaks the
+word limits gets one corrective retry; if it still fails (or no key is set) the
+rule-based composer in src/ai/composer.py is used. The method used is recorded per message.
 """
 import csv
 import json
@@ -21,6 +21,7 @@ from src.database.db import fetch_all, save_message
 
 LOGGER = logging.getLogger(__name__)
 REQUIRED_KEYS = ("email_subject", "email_body", "instagram_dm")
+XAI_CHAT_URL = "https://api.x.ai/v1/chat/completions"
 
 
 def load_prompt_template(brand: Optional[Dict[str, Any]] = None) -> str:
@@ -148,6 +149,36 @@ def generate_with_gemini(system_prompt: str, profile: Dict[str, Any]) -> Optiona
     return _run_llm_with_retry(_call, profile)
 
 
+def generate_with_xai(system_prompt: str, profile: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Call xAI Grok chat completions API; one corrective retry if word limits are missed."""
+
+    def _call(history: List[Dict[str, str]]) -> Optional[str]:
+        body = {
+            "model": settings.XAI_MODEL,
+            "messages": [{"role": "system", "content": system_prompt}, *history],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.8,
+            "max_tokens": 600,
+        }
+        try:
+            resp = requests.post(
+                XAI_CHAT_URL,
+                headers={
+                    "Authorization": f"Bearer {settings.XAI_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+                timeout=30,
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            LOGGER.warning("xAI call failed for %s: %s", profile["name"], e)
+            return None
+
+    return _run_llm_with_retry(_call, profile)
+
+
 def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     config = config or load_campaign_config()
     rows = fetch_all("""
@@ -165,8 +196,15 @@ def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str,
         "SELECT influencer_id FROM outreach WHERE campaign_id = ? AND channel = 'email' "
         "AND status IN ('Simulated', 'Sent')", (config["campaign_id"],))}
 
-    provider = "gemini" if settings.GEMINI_API_KEY else ("openai" if settings.OPENAI_API_KEY else None)
-    model_name = settings.GEMINI_MODEL if provider == "gemini" else settings.OPENAI_MODEL
+    provider = (
+        "xai" if settings.XAI_API_KEY
+        else ("gemini" if settings.GEMINI_API_KEY
+              else ("openai" if settings.OPENAI_API_KEY else None))
+    )
+    model_name = (
+        settings.XAI_MODEL if provider == "xai"
+        else (settings.GEMINI_MODEL if provider == "gemini" else settings.OPENAI_MODEL)
+    )
     system_prompt = load_prompt_template(config["brand"]) if provider else ""
     LOGGER.info("Generating messages for %d qualified creators (%s)", len(rows),
                 f"LLM ({provider}): {model_name}" if provider else "rule-based composer; no LLM key set")
@@ -177,7 +215,10 @@ def generate_messages(config: Optional[Dict[str, Any]] = None) -> List[Dict[str,
             continue
         profile = build_profile(row)
         result, method = None, "rule-based composer"
-        if provider == "gemini":
+        if provider == "xai":
+            result = generate_with_xai(system_prompt, profile)
+            method = f"llm:{model_name}" if result else "rule-based composer (LLM fallback)"
+        elif provider == "gemini":
             result = generate_with_gemini(system_prompt, profile)
             method = f"llm:{model_name}" if result else "rule-based composer (LLM fallback)"
         elif provider == "openai":

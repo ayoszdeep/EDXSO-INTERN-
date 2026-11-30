@@ -3,7 +3,7 @@ from src.ai.message_validator import count_words, validate_messages
 import json
 
 from config.settings import settings
-from src.ai.personalization import generate_with_gemini, load_prompt_template
+from src.ai.personalization import generate_with_gemini, generate_with_xai, load_prompt_template
 
 BRAND = {"name": "DevFlow AI", "product": "an AI coding assistant that writes tests",
          "product_short": "an AI coding assistant"}
@@ -99,3 +99,37 @@ def test_generate_with_gemini_parses_and_validates(monkeypatch):
     prof = {**PROFILES[0], "greeting_name": "Jane", "recent_content": [{"title": "Build a RAG Chatbot with LangChain"}]}
     out = generate_with_gemini("System prompt", prof)
     assert out is not None and out["email_subject"] == valid_payload["email_subject"]
+
+
+def test_generate_with_xai_parses_and_validates(monkeypatch):
+    monkeypatch.setattr(settings, "XAI_API_KEY", "xai-test-key")
+    valid_payload = {
+        "email_subject": "Jane + DevFlow AI collaboration",
+        "email_body": "Hi Jane, " + " ".join(["great"] * 68) + "?",
+        "instagram_dm": "Hey Jane, loved your LangChain video! " + " ".join(["cool"] * 12) + "?",
+        "personalization_signals": "Build a RAG Chatbot with LangChain",
+        "collaboration_type": "Sponsored tutorial integration",
+    }
+
+    class FakeResp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps(valid_payload)}}]}
+
+    captured = {}
+
+    def fake_post(url, headers=None, json=None, timeout=30):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        return FakeResp()
+
+    monkeypatch.setattr("src.ai.personalization.requests.post", fake_post)
+    prof = {**PROFILES[0], "greeting_name": "Jane", "recent_content": [{"title": "Build a RAG Chatbot with LangChain"}]}
+    out = generate_with_xai("System prompt", prof)
+    assert out is not None and out["email_subject"] == valid_payload["email_subject"]
+    assert captured["url"] == "https://api.x.ai/v1/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer xai-test-key"
+    assert captured["json"]["model"] == settings.XAI_MODEL

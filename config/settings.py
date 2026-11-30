@@ -26,6 +26,8 @@ def _env(name: str, default: str = "") -> str:
 
 class Settings:
     BASE_DIR: Path = BASE_DIR
+    XAI_API_KEY: str = _env("XAI_API_KEY")
+    XAI_MODEL: str = _env("XAI_MODEL", "grok-4.7")
     OPENAI_API_KEY: str = _env("OPENAI_API_KEY")
     OPENAI_MODEL: str = _env("OPENAI_MODEL", "gpt-4o-mini")
     GEMINI_API_KEY: str = _env("GEMINI_API_KEY")

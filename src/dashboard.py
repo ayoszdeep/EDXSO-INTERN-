@@ -29,6 +29,8 @@ from src.processing.filtering import filter_influencers
 from src.reports.exporter import export_all
 
 SECRET_KEYS = (
+    "XAI_API_KEY",
+    "XAI_MODEL",
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
     "OPENAI_API_KEY",
@@ -164,8 +166,9 @@ with live_tab:
     )
 
     llm_label = (
-        f"Gemini (`{settings.GEMINI_MODEL}`)" if settings.GEMINI_API_KEY
-        else (f"OpenAI (`{settings.OPENAI_MODEL}`)" if settings.OPENAI_API_KEY else "Rule-based composer")
+        f"xAI Grok (`{settings.XAI_MODEL}`)" if settings.XAI_API_KEY
+        else (f"Gemini (`{settings.GEMINI_MODEL}`)" if settings.GEMINI_API_KEY
+              else (f"OpenAI (`{settings.OPENAI_MODEL}`)" if settings.OPENAI_API_KEY else "Rule-based composer"))
     )
     mail_label = (
         "Brevo API configured" if settings.BREVO_API_KEY
@@ -191,7 +194,10 @@ with live_tab:
         max_channels = p4.slider("Max channels to discover", min_value=10, max_value=120, value=50, step=5)
 
         m1, m2, m3 = st.columns(3)
-        use_llm = m1.checkbox("Use AI/LLM personalization when key is set", value=bool(settings.GEMINI_API_KEY or settings.OPENAI_API_KEY))
+        use_llm = m1.checkbox(
+            "Use AI/LLM personalization when key is set",
+            value=bool(settings.XAI_API_KEY or settings.GEMINI_API_KEY or settings.OPENAI_API_KEY),
+        )
         send_mode = m2.radio("Email sending mode", ["simulation", "real"], horizontal=True)
         test_override = m3.text_input(
             "Test recipient override (recommended for real mode)",
@@ -225,8 +231,9 @@ with live_tab:
                 max_channels=int(max_channels),
                 sending_mode=send_mode,
             )
-            orig_gem, orig_oai = settings.GEMINI_API_KEY, settings.OPENAI_API_KEY
+            orig_xai, orig_gem, orig_oai = settings.XAI_API_KEY, settings.GEMINI_API_KEY, settings.OPENAI_API_KEY
             if not use_llm:
+                settings.XAI_API_KEY = ""
                 settings.GEMINI_API_KEY = ""
                 settings.OPENAI_API_KEY = ""
             if test_override.strip():
@@ -263,6 +270,7 @@ with live_tab:
                 st.session_state["active_config"] = live_cfg
                 st.rerun()
             finally:
+                settings.XAI_API_KEY = orig_xai
                 settings.GEMINI_API_KEY = orig_gem
                 settings.OPENAI_API_KEY = orig_oai
 
